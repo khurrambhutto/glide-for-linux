@@ -239,10 +239,15 @@ function boot() {
     win.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 3) log('[sidebar]', e.message); });
   }
 
-  // Linux: "on every workspace" (_NET_WM_DESKTOP = all) only takes once the window is mapped,
-  // and window managers may drop it when a window is hidden, so it's set again on every show.
+  // Linux: "on every workspace" (_NET_WM_DESKTOP = all) and "not in the dock or taskbar"
+  // (_NET_WM_STATE_SKIP_TASKBAR) only take once the window is mapped, and get dropped when it's
+  // hidden, so they're set again on every show.
   function stickToAllWorkspaces(w) {
-    const stick = () => { if (!w.isDestroyed()) w.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true }); };
+    const stick = () => {
+      if (w.isDestroyed()) return;
+      w.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
+      native.skipTaskbar(w);
+    };
     w.on('show', () => { stick(); setTimeout(stick, 150); });
     stick();
   }

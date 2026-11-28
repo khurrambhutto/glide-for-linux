@@ -184,6 +184,44 @@ function hwndOf(win) {
   return b.length >= 8 ? b.readBigUInt64LE(0) : BigInt(b.readUInt32LE(0));
 }
 
+/**
+ * Keeps a window out of the dock, taskbar and window switcher (_NET_WM_STATE_SKIP_TASKBAR and
+ * _SKIP_PAGER), asked of the window manager the EWMH way. Electron's setSkipTaskbar is lost once
+ * the window is mapped (GNOME's dock then shows a generic icon), and it won't resend it.
+ */
+let skipMsg = null;
+function skipTaskbar(win) {
+  const x = x11();
+  if (!x) return false;
+  try {
+    const koffi = require('koffi');
+    if (!skipMsg) {
+      const xlib = koffi.load('libX11.so.6');
+      koffi.struct('GlideClientMessage', {
+        type: 'int', serial: 'unsigned long', send_event: 'int', display: 'void *', window: 'unsigned long',
+        message_type: 'unsigned long', format: 'int', l: koffi.array('long', 5),
+      });
+      skipMsg = {
+        send: xlib.func('int XSendEvent(void *dpy, unsigned long w, int propagate, long mask, GlideClientMessage *ev)'),
+        state: x.fn.XInternAtom(x.dpy, '_NET_WM_STATE', 0),
+        taskbar: x.fn.XInternAtom(x.dpy, '_NET_WM_STATE_SKIP_TASKBAR', 0),
+        pager: x.fn.XInternAtom(x.dpy, '_NET_WM_STATE_SKIP_PAGER', 0),
+      };
+    }
+    const ev = {
+      type: 33 /* ClientMessage */, serial: 0, send_event: 1, display: x.dpy, window: hwndOf(win),
+      message_type: skipMsg.state, format: 32, l: [1 /* add */, skipMsg.taskbar, skipMsg.pager, 1, 0],
+    };
+    // SubstructureRedirect | SubstructureNotify, to the root: how EWMH asks the window manager
+    skipMsg.send(x.dpy, x.fn.XDefaultRootWindow(x.dpy), 0, (1 << 20) | (1 << 19), ev);
+    x.fn.XFlush(x.dpy);
+    return true;
+  } catch (e) {
+    console.error('[native-linux] skip taskbar', e.message);
+    return false;
+  }
+}
+
 // What Linux desktops don't let one client do to another (or that Glide doesn't need here).
 const nothing = () => null;
 const no = () => false;
@@ -194,7 +232,7 @@ module.exports = {
   listenClipboard, unlistenClipboard, clipboardSequence, clipboardEvents, clipboardIsSensitive, hasFileDrop,
   readClipboardFiles, writeClipboardFiles, clipboardTargets,
   // system
-  hasBattery, processPath, fileDescription, hwndOf,
+  hasBattery, processPath, fileDescription, hwndOf, skipTaskbar,
   // input: no synthetic keys or global button state on Wayland (and Glide doesn't paste for you)
   sendCombo: () => 0, releaseModifiers: noop, isMouseDown: no, isLeftDown: no,
   // windows of other apps: not visible to a Wayland client
