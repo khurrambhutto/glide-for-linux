@@ -75,5 +75,5 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q "$D
 
 echo "› starting Glide"
 nohup "$BIN/glide" >/dev/null 2>&1 &
-echo "✓ installed. The pill is on the right edge of your screen; Super+Shift+X shows or hides Glide."
+echo "✓ installed. The pill is on the edge of your screen (left by default); Super+Shift+X shows or hides Glide."
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "  (add $BIN to your PATH to run \`glide\` from a terminal)";; esac
