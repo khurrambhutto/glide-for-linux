@@ -276,7 +276,50 @@ function screencastsDir(app) {
   return fs.existsSync(d) ? d : null;
 }
 
+// ─────────────────────────── wallpaper ───────────────────────────
+/**
+ * The desktop wallpaper and how it's laid out: { file, mode } (mode as GNOME names it: zoom,
+ * scaled, stretched, centered, wallpaper, spanned). GNOME and relatives via gsettings, KDE from
+ * its config. null when unknown or not an image file.
+ */
+let wpCache = { at: 0, dark: null, value: null };
+async function wallpaper(dark) {
+  if (Date.now() - wpCache.at < 4000 && wpCache.dark === dark) return wpCache.value;
+  let value = null;
+  try {
+    if (which('gsettings')) {
+      const schema = /cinnamon/.test(desktop()) ? 'org.cinnamon.desktop.background' : /mate/.test(desktop()) ? 'org.mate.background' : 'org.gnome.desktop.background';
+      const get = (k) => gs(['get', schema, k]).then((v) => (v ? v.replace(/^'|'$/g, '') : ''));
+      let uri = dark ? await get('picture-uri-dark') : '';
+      if (!uri) uri = await get('picture-uri');
+      if (!uri) uri = await get('picture-filename'); // MATE
+      const mode = (await get('picture-options')) || 'zoom';
+      const file = uri.startsWith('file://') ? decodeURIComponent(new URL(uri).pathname) : uri;
+      if (file && /\.(jpe?g|png|webp|bmp|gif)$/i.test(file) && fs.existsSync(file)) value = { file, mode };
+    }
+    if (!value) {
+      // KDE Plasma: the first Image= of the desktop containment
+      const rc = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'plasma-org.kde.plasma.desktop-appletsrc');
+      const m = fs.existsSync(rc) && /^Image=(.+)$/m.exec(fs.readFileSync(rc, 'utf8'));
+      if (m) {
+        let f = m[1].trim().replace(/^file:\/\//, '');
+        if (fs.existsSync(f) && fs.statSync(f).isDirectory()) {
+          // a wallpaper package: pick its largest image
+          const dir = path.join(f, 'contents', 'images');
+          const imgs = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => /\.(jpe?g|png|webp)$/i.test(n)) : [];
+          imgs.sort((a, b) => (parseInt(b, 10) || 0) - (parseInt(a, 10) || 0));
+          f = imgs.length ? path.join(dir, imgs[0]) : '';
+        }
+        if (f && fs.existsSync(f)) value = { file: f, mode: 'zoom' };
+      }
+    }
+  } catch { /* unknown */ }
+  wpCache = { at: Date.now(), dark, value };
+  return value;
+}
+
 module.exports = {
+  wallpaper,
   isWayland, isGnome, ensureX11, launchCommand, startControl, registerShortcuts, toGtkAccel, setAutostart,
   defaultTools, runCommand, openTarget, portalScreenshot, videoThumb, screenshotsDir, screencastsDir, which,
 };

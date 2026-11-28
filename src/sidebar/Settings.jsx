@@ -80,7 +80,7 @@ export default memo(function Settings() {
             </div>
           </Row>
           {LINUX ? (
-            <Row label="Material" sub={glass === 'live' ? 'Tinted glass over your desktop' : 'Opaque, lightest on resources'}>
+            <Row label="Material" sub={glass === 'live' ? 'Frosted glass over your wallpaper' : 'Opaque, lightest on resources'}>
               <Segmented small value={glass} onChange={(v) => set({ glass: v })} options={[{ id: 'live', label: 'Glass' }, { id: 'solid', label: 'Solid' }]} />
             </Row>
           ) : (

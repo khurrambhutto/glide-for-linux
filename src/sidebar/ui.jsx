@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, forwardRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useMotionValue, useTransform, animate } from 'motion/react';
 import { prettyKeys } from '../lib/format';
 import { glide } from '../lib/bridge';
@@ -135,6 +136,7 @@ export function Keys({ accel }) {
 export function Tip({ children, content, delay = 420, place = 'bottom' }) {
   const [show, setShow] = useState(false);
   const [pos, setPos] = useState(null);
+  const [host, setHost] = useState(null);
   const t = useRef(null);
   const ref = useRef(null);
   const enter = () => {
@@ -146,6 +148,7 @@ export function Tip({ children, content, delay = 420, place = 'bottom' }) {
       const r = el.getBoundingClientRect();
       const s = stage.getBoundingClientRect();
       setPos({ x: r.left + r.width / 2 - s.left, y: place === 'bottom' ? r.bottom - s.top + 8 : r.top - s.top - 8, w: s.width });
+      setHost(stage);
       setShow(true);
     }, delay);
   };
@@ -154,7 +157,9 @@ export function Tip({ children, content, delay = 420, place = 'bottom' }) {
   return (
     <div ref={ref} onPointerEnter={enter} onPointerLeave={leave} onPointerDown={leave} style={{ display: 'contents' }}>
       {children}
-      <AnimatePresence>{show && content && pos && <TipBody pos={pos} place={place}>{content}</TipBody>}</AnimatePresence>
+      {/* rendered into .content itself: each row is its own stacking layer (will-change), so a
+          tip left inside its row would be painted over by the rows below it */}
+      {host && createPortal(<AnimatePresence>{show && content && pos && <TipBody pos={pos} place={place}>{content}</TipBody>}</AnimatePresence>, host)}
     </div>
   );
 }

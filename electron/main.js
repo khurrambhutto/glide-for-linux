@@ -367,7 +367,8 @@ function boot() {
   let liveTimer = null;
 
   async function captureBackdrop(display) {
-    if (LINUX || S().glass === 'solid') return; // no silent screen grabs on Linux: tinted glass
+    if (S().glass === 'solid') return;
+    if (LINUX) return wallpaperBackdrop(display); // no silent screen grabs on Linux: frost the wallpaper
     if (capturing) return capturing;
     capturing = (async () => {
       try {
@@ -397,6 +398,50 @@ function boot() {
       } catch (e) { log('backdrop', e); } finally { capturing = null; }
     })();
     return capturing;
+  }
+
+  // Linux: the glass is the desktop wallpaper behind the panel (read from the desktop's settings,
+  // laid out as the desktop does), blurred and tinted by the renderer like a Windows snapshot.
+  // It shows what's under the panel when the desktop is, and a calm wallpaper tint over windows.
+  let wallCache = { uri: null, mtime: 0, img: null };
+  async function wallpaperBackdrop(display) {
+    try {
+      const wp = await linux.wallpaper(nativeTheme.shouldUseDarkColors);
+      if (!wp) return;
+      let st;
+      try { st = fs.statSync(wp.file); } catch { return; }
+      if (wallCache.uri !== wp.file || wallCache.mtime !== st.mtimeMs) {
+        const img = nativeImage.createFromPath(wp.file);
+        if (img.isEmpty()) return; // a format Chromium can't decode (JPEG XL, an XML slideshow)
+        wallCache = { uri: wp.file, mtime: st.mtimeMs, img };
+      }
+      const g = computeGeo(display);
+      const key = `${wp.file}:${st.mtimeMs}:${wp.mode}:${JSON.stringify(g.win)}:${JSON.stringify(display.bounds)}`;
+      if (backdrop.key === key && backdrop.buf) { backdrop.at = Date.now(); return; }
+      const img = wallCache.img;
+      const { width: iw, height: ih } = img.getSize();
+      const b = display.bounds;
+      // where the image sits on the display, in display points
+      let sx = b.width / iw; let sy = b.height / ih;
+      if (wp.mode === 'zoom' || wp.mode === 'spanned' || !['stretched', 'scaled'].includes(wp.mode)) sx = sy = Math.max(sx, sy);
+      else if (wp.mode === 'scaled') sx = sy = Math.min(sx, sy);
+      const ox = (b.width - iw * sx) / 2; const oy = (b.height - ih * sy) / 2;
+      const wx = g.win.x - b.x; const wy = g.win.y - b.y;
+      const crop = {
+        x: Math.max(0, Math.round((wx - ox) / sx)), y: Math.max(0, Math.round((wy - oy) / sy)),
+        width: Math.max(1, Math.round(g.win.width / sx)), height: Math.max(1, Math.round(g.win.height / sy)),
+      };
+      crop.width = Math.min(crop.width, iw - crop.x); crop.height = Math.min(crop.height, ih - crop.y);
+      if (crop.width < 1 || crop.height < 1) return;
+      const ow = Math.max(8, Math.round(g.win.width / 2)); const oh = Math.max(8, Math.round(g.win.height / 2));
+      const part = img.crop(crop).resize({ width: ow, height: oh, quality: 'good' });
+      const tiny = part.resize({ width: 12, height: 32 }).toBitmap();
+      let lum = 0;
+      for (let i = 0; i < tiny.length; i += 4) lum += (0.0722 * tiny[i] + 0.7152 * tiny[i + 1] + 0.2126 * tiny[i + 2]) / 255;
+      lum /= tiny.length / 4;
+      backdrop = { seq: backdrop.seq + 1, buf: part.toJPEG(86), at: Date.now(), displayId: display.id, tiny, key };
+      send('backdrop', { seq: backdrop.seq, lum });
+    } catch (e) { log('wallpaper', e); }
   }
 
   // Measured: when another app (Blender, a game) saturates the GPU, our presents stall for

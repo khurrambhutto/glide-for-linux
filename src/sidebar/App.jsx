@@ -155,8 +155,6 @@ function Panel() {
     return () => { cancelled = true; };
   }, [backdrop.seq, settings.glass, tone, isDark]);
   const hasSnap = settings.glass !== 'solid' && layers.some((l) => l.on && l.url);
-  // Linux has no silent screen grabs: "glass" is the tint itself over the real desktop
-  const seeThrough = LINUX && settings.glass !== 'solid';
   if (!isMock) window.__testBackdrop = async (url, lum = 0.5) => {
     const u = await blurSnapshot(url);
     setLayers([{ url: u, on: true }, { url: null, on: false }]);
@@ -181,8 +179,6 @@ function Panel() {
     tintRgb = `${v}, ${v}, ${v + 2}`;
     tintAlpha = Math.min(0.88, Math.max(0.3, base - 0.04 + (lum - 0.3) * 0.55)) + lift * 0.14;
   }
-  // unblurred, the desktop needs a denser sheet to keep text legible (density still applies)
-  if (seeThrough) tintAlpha = Math.min(0.97, Math.max(0.68, 0.62 + base * 0.4));
 
   // ── Pointer: click-through outside the panel ──
   const lastInside = useRef(null);
@@ -254,7 +250,7 @@ function Panel() {
       <motion.div className="aperture" style={{ left: L, top: T, width: W, height: H, borderRadius: RADIUS, opacity: O }}>
         {/* one static, flattened picture of what's behind — only ever translated */}
         <motion.div className="glass" style={{ x: negL, y: negT, width: winW, height: winH }}>
-          <div className="glass-base" style={{ opacity: hasSnap || seeThrough ? 0 : 1 }} />
+          <div className="glass-base" style={{ opacity: hasSnap ? 0 : 1 }} />
           {layers.map((l, i) => (
             <div key={i} className="glass-snap" style={{ left: 0, top: 0, width: winW, height: winH, backgroundImage: l.url ? `url(${l.url})` : 'none', opacity: l.on && settings.glass !== 'solid' ? 1 : 0 }} />
           ))}
