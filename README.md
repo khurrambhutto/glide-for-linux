@@ -4,6 +4,11 @@ A fluid, Liquid-Glass-style sidebar for Windows. It sits at the edge of your scr
 and slides out when you want it: clipboard history, one-click capture tools, your recent captures, a
 file shelf, todo lists and what's playing, in one panel.
 
+> **This is the Linux fork of [Leonxlnx/glide](https://github.com/Leonxlnx/glide).** It adds Linux
+> support (Wayland through XWayland, and X11) and keeps Windows working as before. For Linux, start
+> with [Linux](#linux). Windows users can also use the
+> [original](https://github.com/Leonxlnx/glide), where Glide is developed.
+
 **[Watch the demo (media/glide-demo.mp4)](media/glide-demo.mp4)**
 
 Runs on Windows 10 (2004 or later) and Windows 11, x64, and on Linux (x64; Wayland and X11, see
@@ -162,8 +167,8 @@ or make it click-through on Wayland itself. You need Node.js 20.11+ and git; XWa
 and `libXfixes` come with every mainstream desktop.
 
 ```sh
-git clone --recursive https://github.com/Leonxlnx/glide.git
-cd glide
+git clone --recursive https://github.com/khurrambhutto/glide-for-linux.git
+cd glide-for-linux
 npm install
 npm run dev                           # build the renderer and start Glide from source
 sh scripts/install-linux.sh           # or: package and install it for your user, then start it
