@@ -221,7 +221,7 @@ function boot() {
     geo = computeGeo(display);
     win = new BrowserWindow({ ...baseWindow, ...geo.win, focusable: true, webPreferences: webPrefs, title: 'Glide' });
     win.setAlwaysOnTop(true, 'screen-saver');
-    if (LINUX) win.setVisibleOnAllWorkspaces(true);
+    if (LINUX) stickToAllWorkspaces(win);
     win.setIgnoreMouseEvents(true);
     native.makeToolWindow(win);
     applyCaptureExclusion();
@@ -237,6 +237,14 @@ function boot() {
     win.webContents.once('did-finish-load', () => { if (!sidebarShouldHide()) showSidebarWindow(); });
     win.webContents.on('render-process-gone', (e, d) => { log('sidebar renderer gone', d); setTimeout(() => win && !win.isDestroyed() && win.reload(), 500); });
     win.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 3) log('[sidebar]', e.message); });
+  }
+
+  // Linux: "on every workspace" (_NET_WM_DESKTOP = all) only takes once the window is mapped,
+  // and window managers may drop it when a window is hidden, so it's set again on every show.
+  function stickToAllWorkspaces(w) {
+    const stick = () => { if (!w.isDestroyed()) w.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true }); };
+    w.on('show', () => { stick(); setTimeout(stick, 150); });
+    stick();
   }
 
   function nudge(w) {
@@ -263,7 +271,7 @@ function boot() {
     handle = new BrowserWindow({ ...baseWindow, x: 0, y: 0, width: HANDLE_W, height: 200, focusable: false, webPreferences: webPrefs, title: 'Glide Handle' });
     handle.setAlwaysOnTop(true, 'screen-saver');
     // Linux: the window's shape is its hit area (applyHandleShape), so it always takes input
-    if (LINUX) handle.setVisibleOnAllWorkspaces(true);
+    if (LINUX) stickToAllWorkspaces(handle);
     else handle.setIgnoreMouseEvents(true);
     native.makeToolWindow(handle);
     applyCaptureExclusion();
