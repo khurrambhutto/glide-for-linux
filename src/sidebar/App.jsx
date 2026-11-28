@@ -4,6 +4,7 @@ import { app, ACCENTS } from './state';
 import { useStore } from '../lib/store';
 import { glide, isMock } from '../lib/bridge';
 import { blurSnapshot } from '../lib/blur';
+import { LINUX } from '../lib/platform';
 import { Icon } from './icons';
 import { BOUNCE, HEIGHT } from './ui';
 import Home from './Home';
@@ -154,6 +155,8 @@ function Panel() {
     return () => { cancelled = true; };
   }, [backdrop.seq, settings.glass, tone, isDark]);
   const hasSnap = settings.glass !== 'solid' && layers.some((l) => l.on && l.url);
+  // Linux has no silent screen grabs: "glass" is the tint itself over the real desktop
+  const seeThrough = LINUX && settings.glass !== 'solid';
   if (!isMock) window.__testBackdrop = async (url, lum = 0.5) => {
     const u = await blurSnapshot(url);
     setLayers([{ url: u, on: true }, { url: null, on: false }]);
@@ -178,6 +181,8 @@ function Panel() {
     tintRgb = `${v}, ${v}, ${v + 2}`;
     tintAlpha = Math.min(0.88, Math.max(0.3, base - 0.04 + (lum - 0.3) * 0.55)) + lift * 0.14;
   }
+  // unblurred, the desktop needs a denser sheet to keep text legible (density still applies)
+  if (seeThrough) tintAlpha = Math.min(0.97, Math.max(0.68, 0.62 + base * 0.4));
 
   // ── Pointer: click-through outside the panel ──
   const lastInside = useRef(null);
@@ -189,7 +194,10 @@ function Panel() {
       if (inside !== lastInside.current) { lastInside.current = inside; glide.send('ignore-mouse', !inside); }
     };
     window.addEventListener('mousemove', onMove, { passive: true });
-    return () => window.removeEventListener('mousemove', onMove);
+    // Linux: the window is shaped to the panel, so leaving it is leaving the panel
+    const onLeave = () => { lastInside.current = false; glide.send('ignore-mouse', true); };
+    if (LINUX) document.documentElement.addEventListener('mouseleave', onLeave);
+    return () => { window.removeEventListener('mousemove', onMove); document.documentElement.removeEventListener('mouseleave', onLeave); };
   }, [openSeq]);
 
   // ── Keyboard ──
@@ -211,7 +219,13 @@ function Panel() {
     let depth = 0;
     const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
     const enter = (e) => { if (!hasFiles(e) || app.get().dragOut) return; depth++; app.set({ dragIn: true }); glide.send('drag-in', true); };
-    const over = (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } };
+    let pinged = 0;
+    const over = (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      // Linux: X11 has no pointer motion during a drag, so tell main the files are still here
+      if (LINUX && Date.now() - pinged > 300) { pinged = Date.now(); glide.send('drag-in', true); }
+    };
     const leave = (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) { app.set({ dragIn: false }); glide.send('drag-in', false); } };
     const drop = (e) => {
       if (!hasFiles(e)) return;
@@ -234,13 +248,13 @@ function Panel() {
   }), [accent, COL.h, mono, isDark]);
 
   return (
-    <div className={'stage ' + (isDark ? 'theme-dark tone-' + tone : 'theme-light')} style={style}>
+    <div className={'stage ' + (isDark ? 'theme-dark tone-' + tone : 'theme-light') + (LINUX ? ' plat-linux' : '')} style={style}>
       <motion.div className="panel-wrap" style={{ scale: S, x: X, transformOrigin: `${right ? P.x + P.w : P.x}px ${Math.round(anchor)}px` }}>
       <motion.div className="shadow" style={{ left: P.x, top: P.y, width: P.w, height: P.h, x: shX, y: shY, scaleX: shSX, scaleY: shSY, opacity: O }} />
       <motion.div className="aperture" style={{ left: L, top: T, width: W, height: H, borderRadius: RADIUS, opacity: O }}>
         {/* one static, flattened picture of what's behind — only ever translated */}
         <motion.div className="glass" style={{ x: negL, y: negT, width: winW, height: winH }}>
-          <div className="glass-base" style={{ opacity: hasSnap ? 0 : 1 }} />
+          <div className="glass-base" style={{ opacity: hasSnap || seeThrough ? 0 : 1 }} />
           {layers.map((l, i) => (
             <div key={i} className="glass-snap" style={{ left: 0, top: 0, width: winW, height: winH, backgroundImage: l.url ? `url(${l.url})` : 'none', opacity: l.on && settings.glass !== 'solid' ? 1 : 0 }} />
           ))}

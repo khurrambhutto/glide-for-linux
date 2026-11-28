@@ -5,6 +5,7 @@ import { useStore } from '../../lib/store';
 import { glide } from '../../lib/bridge';
 import { Glass, Keys, Tip, SNAPPY, HEIGHT, useAfterClose } from '../ui';
 import { Icon } from '../icons';
+import { LINUX } from '../../lib/platform';
 
 // QuickTodo (the Alt+Q tool), synced both ways: edits here land in QuickTodo, and anything
 // added there shows up here the moment it saves.
@@ -58,11 +59,13 @@ export default function TodoTab() {
             );
           })}
         </div>
-        <Tip content={<span className="tip-row">Open QuickTodo <Keys accel={keys} /></span>}>
-          <Glass className="icon-btn sm" press={0.88} onClick={() => glide.send('todo:open')} aria-label="Open QuickTodo">
-            <Icon name="open" size={14} />
-          </Glass>
-        </Tip>
+        {!LINUX && (
+          <Tip content={<span className="tip-row">Open QuickTodo <Keys accel={keys} /></span>}>
+            <Glass className="icon-btn sm" press={0.88} onClick={() => glide.send('todo:open')} aria-label="Open QuickTodo">
+              <Icon name="open" size={14} />
+            </Glass>
+          </Tip>
+        )}
       </div>
 
       <Glass as="div" className="search todo-add" press={1}>

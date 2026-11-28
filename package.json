@@ -1,7 +1,7 @@
 {
   "name": "glide",
   "version": "1.0.0",
-  "description": "A fluid, glass sidebar for Windows: clipboard history, capture tools, a file shelf, todos and now playing.",
+  "description": "A fluid, glass sidebar for Windows and Linux: clipboard history, capture tools, a file shelf, todos and now playing.",
   "productName": "Glide",
   "author": "Leon Lin",
   "license": "MIT",
@@ -20,12 +20,13 @@
   },
   "scripts": {
     "build": "node node_modules/vite/bin/vite.js build --config vite.config.mjs",
-    "start": "electron .",
-    "dev": "npm run build && electron .",
+    "start": "node scripts/start.js",
+    "dev": "npm run build && node scripts/start.js",
     "icons": "electron scripts/make-icons.js",
     "package": "node scripts/package.js"
   },
   "dependencies": {
+    "dbus-next": "^0.10.2",
     "koffi": "^3.3.2"
   },
   "devDependencies": {

@@ -6,6 +6,7 @@ import { glide } from '../../lib/bridge';
 import { ago, basename, hostOf } from '../../lib/format';
 import { Glass, SNAPPY, useAfterClose } from '../ui';
 import { Icon } from '../icons';
+import { LINUX } from '../../lib/platform';
 
 const FILTERS = [
   { id: 'all', label: 'All', test: () => true },
@@ -118,7 +119,7 @@ function Empty({ searching }) {
     <motion.div className="empty" style={{ height: '100%' }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={SNAPPY}>
       <div className="empty-icon gl"><Icon name={searching ? 'search' : 'clipboard'} size={24} /></div>
       <h3>{searching ? 'No matches' : 'Nothing copied yet'}</h3>
-      <p>{searching ? 'Try another word, or clear the filter.' : 'Everything you copy lands here. Click an item to paste it right back where you were.'}</p>
+      <p>{searching ? 'Try another word, or clear the filter.' : (LINUX ? 'Everything you copy lands here. Click an item to copy it again.' : 'Everything you copy lands here. Click an item to paste it right back where you were.')}</p>
     </motion.div>
   );
 }

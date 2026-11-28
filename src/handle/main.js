@@ -24,6 +24,7 @@ const vis = new Spring(1, 260, 28);
 const hot = new Spring(0, 420, 30); // cursor is on the pill (click mode)
 const press = new Spring(0, 700, 34);
 let click = false;
+let fixed = false; // Linux: the pill stays where its window region is (it can't follow the cursor)
 let hidden = false;
 let raf = 0;
 let last = 0;
@@ -80,6 +81,7 @@ if (g) {
     edge = p.edge;
     rest = p.rest;
     click = !!p.click;
+    fixed = !!p.fixed;
     y.v = y.t = rest;
     kick();
   });
@@ -88,7 +90,7 @@ if (g) {
     near.t = p.near;
     const h = window.innerHeight;
     if (p.near <= 0.02) y.t = rest;
-    else if (click) y.t = rest + clamp((p.y - rest) * 0.12, -10, 10); // a lean, not a follow
+    else if (click || fixed) y.t = rest + clamp((p.y - rest) * 0.12, -10, 10); // a lean, not a follow
     else y.t = clamp(p.y, 60, h - 60);
     kick();
   });
@@ -115,4 +117,27 @@ if (g) {
     if (!click || hidden || e.button !== 0) return;
     g.send('handle:click');
   });
+  // Linux: no global cursor to poll, so this window (shaped to the pill, or to a sliver along
+  // the edge in hover mode) says where the pointer is, and opens on the press itself.
+  if (g.platform === 'linux') {
+    let lastY = -1;
+    window.addEventListener('mousemove', (e) => {
+      if (Math.abs(e.clientY - lastY) < 2) return;
+      lastY = e.clientY;
+      g.send('handle:ptr', { in: true, y: e.clientY });
+    }, { passive: true });
+    document.documentElement.addEventListener('mouseenter', (e) => g.send('handle:ptr', { in: true, y: e.clientY }));
+    document.documentElement.addEventListener('mouseleave', () => { lastY = -1; g.send('handle:ptr', { in: false }); });
+    window.addEventListener('mousedown', (e) => {
+      if (!click || hidden || e.button !== 0) return;
+      press.vel = 40;
+      kick();
+      g.send('handle:click');
+    });
+    // files dragged onto the pill (or the hover strip) open the Shelf
+    window.addEventListener('dragenter', (e) => {
+      if ([...(e.dataTransfer?.types || [])].includes('Files')) g.send('handle:drag', { y: e.clientY });
+    });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+  }
 }

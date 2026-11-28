@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+const LINUX = process.platform === 'linux';
+const linux = LINUX ? require('./platform-linux') : null;
 const IMG = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
 const VID = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi']);
 
@@ -39,7 +41,7 @@ class Captures {
     const kick = () => { clearTimeout(this.t); this.t = setTimeout(() => this.reload(), 300); };
     try {
       if (s.source === 'folder' && s.folder) {
-        this.watchers.push(fs.watch(s.folder, { recursive: true }, kick));
+        for (const dir of this.folders()) this.watchers.push(fs.watch(dir, { recursive: true }, kick));
       } else {
         const dir = path.dirname(this.libraryFile());
         if (fs.existsSync(dir)) this.watchers.push(fs.watch(dir, (ev, f) => { if (!f || f.startsWith('library')) kick(); }));
@@ -50,11 +52,22 @@ class Captures {
 
   available() { return fs.existsSync(this.libraryFile()); }
 
+  /** The folders to follow. Linux: GNOME saves recordings to Videos/Screencasts, beside Pictures. */
+  folders() {
+    const s = this.getSettings().captures;
+    const out = s.folder && fs.existsSync(s.folder) ? [s.folder] : [];
+    if (LINUX && out.length && s.screencasts !== false) {
+      const casts = linux.screencastsDir(app);
+      if (casts && !out.some((d) => casts.startsWith(d + path.sep) || casts === d)) out.push(casts);
+    }
+    return out;
+  }
+
   reload() {
     const s = this.getSettings().captures;
     let list = [];
     try {
-      if (s.source === 'folder' && s.folder) list = this.scanFolder(s.folder);
+      if (s.source === 'folder' && s.folder) list = this.folders().flatMap((d) => this.scanFolder(d));
       else list = this.readLibrary();
     } catch (e) { console.error('[captures] reload', e.message); }
     list.sort((a, b) => b.at - a.at);
@@ -110,7 +123,15 @@ class Captures {
     if (this.pending.has(id)) return this.pending.get(id);
     const job = (async () => {
       let img = null;
-      try { img = await nativeImage.createThumbnailFromPath(it.path, { width: 480, height: 480 }); } catch { /* */ }
+      if (LINUX && it.kind === 'video') {
+        // Chromium has no shell thumbnails on Linux: the desktop's thumbnail cache, else ffmpeg
+        const frame = await linux.videoThumb(it.path, cache + '.png').catch(() => null);
+        if (frame) img = nativeImage.createFromPath(frame);
+        if (frame === cache + '.png') fs.promises.unlink(frame).catch(() => {});
+      }
+      if (!LINUX) {
+        try { img = await nativeImage.createThumbnailFromPath(it.path, { width: 480, height: 480 }); } catch { /* */ }
+      }
       if ((!img || img.isEmpty()) && it.kind === 'image') {
         const full = nativeImage.createFromPath(it.path);
         if (!full.isEmpty()) img = full.resize({ width: 480, quality: 'good' });

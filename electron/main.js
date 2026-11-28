@@ -8,12 +8,15 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 
+const LINUX = process.platform === 'linux';
+const linux = LINUX ? require('./platform-linux') : null;
 const native = require('./native');
 const { JsonFile, DEFAULT_SETTINGS, SNIPPING_TOOLS, mergeDefaults } = require('./store');
 const { ClipboardHistory, writeImageFile } = require('./clipboard');
 const { Captures } = require('./captures');
-const { Media } = require('./media');
+const { Media } = LINUX ? require('./media-linux') : require('./media');
 const { QuickTodo } = require('./quicktodo');
+const { LocalTodo } = require('./todo-local');
 
 const GAP = 10; // panel ↔ screen edge
 const PAD = 64; // shadow room on the inner side
@@ -24,8 +27,14 @@ const HANDLE_W = 30;
 const HIT_W = 14; // from the screen edge inward
 const HIT_H = 132; // centred on the pill (covers its grown height plus the magnet lean)
 const PILL_REACH = 46; // pill half-height: proximity is measured from its ends
+// Linux: there's no global cursor position to poll, so the pill and the panel are X11 windows
+// shaped to what they show, and they report where the pointer is themselves.
+const L_HIT_W = 16; // click mode: the pill's own window region, from the screen edge inward
+const L_HIT_H = 172; // centred on the pill's resting place (its grown height plus the lean)
+const L_STRIP = 2; // hover mode: the sliver along the edge that reveals Glide
+const L_MARGIN = 22; // panel region margin, for its (Linux-sized) shadow and entrance slide
 
-app.setAppUserModelId('app.glide.sidebar');
+if (!LINUX) app.setAppUserModelId('app.glide.sidebar');
 app.setName('Glide');
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 protocol.registerSchemesAsPrivileged([{
@@ -33,8 +42,11 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
 }]);
 
-if (!app.requestSingleInstanceLock()) app.quit();
-else boot();
+if (LINUX && !linux.ensureX11(app)) { /* relaunching on X11 */ }
+else if (!app.requestSingleInstanceLock()) {
+  // a second start (a launcher, `glide --toggle`): the running Glide hears it via second-instance
+  app.quit();
+} else boot();
 
 function boot() {
   const ROOT = path.join(__dirname, '..');
@@ -54,7 +66,19 @@ function boot() {
   // First run: the companion apps are optional. Without SharpShot Studio, the tools row uses the
   // Snipping Tool and Captures watches Pictures\Screenshots (if it exists); without QuickTodo, its
   // tool and the Todo section start hidden. Everything can be changed in Settings afterwards.
-  if (!settings.loaded) {
+  if (!settings.loaded && LINUX) {
+    // Linux: lives on the left edge. No SharpShot or QuickTodo: tools open the desktop's screenshot UI, the file manager
+    // and a terminal; Captures follows Pictures/Screenshots; Todo keeps its own lists. Glide
+    // never types into other apps here, so a click copies.
+    const s = settings.data;
+    s.edge = 'left';
+    s.tools = linux.defaultTools();
+    s.captures = { ...s.captures, source: 'folder', folder: linux.screenshotsDir(app) };
+    s.clipboard.pasteOnClick = false;
+    s.hideFromCapture = false;
+    s.pauseInFullscreen = false;
+    settings.save();
+  } else if (!settings.loaded) {
     const appData = app.getPath('appData');
     const s = settings.data;
     if (!fs.existsSync(path.join(appData, 'sharpshot-studio'))) {
@@ -73,8 +97,14 @@ function boot() {
   for (const t of settings.data.tools || []) {
     if (t.id === 'altq' && t.name === 'Alt Q' && t.icon === 'sparkles') { t.name = 'QuickTodo'; t.icon = 'todo'; settings.save(); }
   }
+  if (LINUX) {
+    // settings carried over from elsewhere: SharpShot's library doesn't exist here
+    const s = settings.data;
+    if (s.captures.source !== 'folder') { s.captures = { ...s.captures, source: 'folder', folder: s.captures.folder || linux.screenshotsDir(app) }; settings.save(); }
+  }
   const S = () => settings.data;
   const data = new JsonFile(path.join(USER, 'data.json'), { shelf: [], tab: 'clipboard' });
+  let ctlScript = null; // Linux: <userData>/glide-ctl, what desktop keybindings run
 
   let win = null; // the sidebar
   let handle = null; // the edge handle
@@ -105,6 +135,9 @@ function boot() {
   let prewarmed = false;
   let pillPressed = false; // a press on the pill already opened the panel
   let lastOpen = null;
+  const ptr = { handle: false, handleY: 0, panel: false }; // Linux: where the pointer is, per window
+  let dwellTimer = null; // Linux hover mode
+  let dragPing = 0; // Linux: last sign of files being dragged over Glide
   const clickMode = () => S().openOn !== 'hover';
 
   const broadcast = (ch, payload) => {
@@ -123,6 +156,18 @@ function boot() {
     const pw = Math.max(280, Math.min(440, Math.round(s.width)));
     const winW = pw + GAP + PAD;
     const right = s.edge !== 'left';
+    if (LINUX) {
+      // X11 window managers keep normal windows inside the work area (below a top bar), so the
+      // window spans the work area rather than the whole display
+      return {
+        displayId: display.id,
+        edge: right ? 'right' : 'left',
+        bounds: b,
+        win: { x: right ? wa.x + wa.width - winW : wa.x, y: wa.y, width: winW, height: wa.height },
+        panel: { x: right ? PAD : GAP, y: VM, w: pw, h: wa.height - VM * 2 },
+        scale: display.scaleFactor,
+      };
+    }
     return {
       displayId: display.id,
       edge: right ? 'right' : 'left',
@@ -176,6 +221,7 @@ function boot() {
     geo = computeGeo(display);
     win = new BrowserWindow({ ...baseWindow, ...geo.win, focusable: true, webPreferences: webPrefs, title: 'Glide' });
     win.setAlwaysOnTop(true, 'screen-saver');
+    if (LINUX) win.setVisibleOnAllWorkspaces(true);
     win.setIgnoreMouseEvents(true);
     native.makeToolWindow(win);
     applyCaptureExclusion();
@@ -194,7 +240,7 @@ function boot() {
   }
 
   function nudge(w) {
-    if (!w || w.isDestroyed()) return;
+    if (LINUX || !w || w.isDestroyed()) return; // a Windows repaint workaround
     const b = w.getBounds();
     w.setBounds({ ...b, width: b.width + 1 });
     w.setBounds(b);
@@ -216,7 +262,9 @@ function boot() {
   function createHandle() {
     handle = new BrowserWindow({ ...baseWindow, x: 0, y: 0, width: HANDLE_W, height: 200, focusable: false, webPreferences: webPrefs, title: 'Glide Handle' });
     handle.setAlwaysOnTop(true, 'screen-saver');
-    handle.setIgnoreMouseEvents(true);
+    // Linux: the window's shape is its hit area (applyHandleShape), so it always takes input
+    if (LINUX) handle.setVisibleOnAllWorkspaces(true);
+    else handle.setIgnoreMouseEvents(true);
     native.makeToolWindow(handle);
     applyCaptureExclusion();
     handle.loadURL('glide://app/handle.html');
@@ -235,24 +283,69 @@ function boot() {
     if (!d) d = candidates.find((x) => x.id === handleDisplayId) || candidates.find((x) => x.id === screen.getPrimaryDisplay().id) || candidates[0];
     if (!d) return;
     const right = S().edge !== 'left';
-    const b = d.bounds;
+    const b = LINUX ? d.workArea : d.bounds; // Linux: windows live inside the work area
     const bounds = { x: right ? b.x + b.width - HANDLE_W : b.x, y: b.y, width: HANDLE_W, height: b.height };
     const mode = clickMode() ? 'click' : 'hover';
     if (handleDisplayId !== d.id || handleMode !== mode || JSON.stringify(handle.getBounds()) !== JSON.stringify(bounds)) {
       handle.setBounds(bounds);
       handleDisplayId = d.id;
       handleMode = mode;
-      handleRest = (d.workArea.y - b.y) + d.workArea.height / 2;
-      handle.webContents.send('handle:geo', { edge: right ? 'right' : 'left', height: b.height, rest: handleRest, click: mode === 'click' });
+      handleRest = LINUX ? d.workArea.height / 2 : (d.workArea.y - b.y) + d.workArea.height / 2;
+      handle.webContents.send('handle:geo', { edge: right ? 'right' : 'left', height: b.height, rest: handleRest, click: mode === 'click', fixed: LINUX });
+      if (LINUX) applyHandleShape(bounds);
     }
     if (!handle.isVisible() && state === 'closed') handle.showInactive();
+  }
+
+  // Linux: the handle window's shape is where it draws and takes the pointer: the pill itself
+  // (click mode), or a sliver along the edge plus the pill (hover mode). The rest of the edge
+  // stays free for scrollbars.
+  function applyHandleShape(bounds) {
+    const right = S().edge !== 'left';
+    const h = bounds.height;
+    const pillX = right ? HANDLE_W - L_HIT_W : 0;
+    const pill = { x: pillX, y: Math.round(handleRest - L_HIT_H / 2), width: L_HIT_W, height: L_HIT_H };
+    const rects = [];
+    if (clickMode()) rects.push(pill);
+    else {
+      const middle = S().triggerZone === 'middle';
+      const y0 = middle ? Math.round(h * 0.22) : 0;
+      const y1 = middle ? Math.round(h * 0.78) : h;
+      rects.push({ x: right ? HANDLE_W - L_STRIP : 0, y: y0, width: L_STRIP, height: y1 - y0 });
+      if (S().showHandle) rects.push(pill);
+    }
+    try { handle.setShape(rects); } catch (e) { log('handle shape', e); }
   }
 
   function setHandleHot(v) {
     if (v === handleHot || !handle || handle.isDestroyed()) return;
     handleHot = v;
-    handle.setIgnoreMouseEvents(!v);
+    if (!LINUX) handle.setIgnoreMouseEvents(!v);
     handle.webContents.send('handle:hot', v);
+  }
+
+  // Linux: the panel window's shape follows the panel (plus a margin for its shadow), so the
+  // transparent rest of the column never swallows clicks.
+  let shapeT = null;
+  let lastShape = '';
+  function applyPanelShape() {
+    if (!LINUX || !win || win.isDestroyed() || !geo) return;
+    if (shapeT) return;
+    shapeT = setTimeout(() => {
+      shapeT = null;
+      const r = panelRect || { x: geo.panel.x, y: geo.panel.y, w: geo.panel.w, h: geo.panel.h };
+      const x = Math.max(0, Math.floor(r.x - L_MARGIN));
+      const y = Math.max(0, Math.floor(r.y - L_MARGIN));
+      const rect = {
+        x, y,
+        width: Math.min(geo.win.width - x, Math.ceil(r.w + L_MARGIN * 2)),
+        height: Math.min(geo.win.height - y, Math.ceil(r.h + L_MARGIN * 2)),
+      };
+      const key = JSON.stringify(rect);
+      if (key === lastShape) return;
+      lastShape = key;
+      try { win.setShape([rect]); } catch (e) { log('panel shape', e); }
+    }, 0);
   }
 
   function applyCaptureExclusion() {
@@ -266,7 +359,7 @@ function boot() {
   let liveTimer = null;
 
   async function captureBackdrop(display) {
-    if (S().glass === 'solid') return;
+    if (LINUX || S().glass === 'solid') return; // no silent screen grabs on Linux: tinted glass
     if (capturing) return capturing;
     capturing = (async () => {
       try {
@@ -351,13 +444,14 @@ function boot() {
     state = 'open';
     reason = why;
     dragIn = why === 'drag';
+    if (dragIn) dragPing = Date.now();
     typing = false;
     lastInside = Date.now() + 500;
     const fg = native.foregroundWindow();
     if (fg && fg !== native.hwndOf(win)) prevForeground = fg;
     const pt = screen.getCursorScreenPoint();
-    const handleY = (cursorY ?? pt.y) - display.bounds.y;
-    win.setIgnoreMouseEvents(!dragIn, { forward: true });
+    const handleY = (cursorY ?? pt.y) - (LINUX ? display.workArea.y : display.bounds.y);
+    if (LINUX) { win.setIgnoreMouseEvents(false); applyPanelShape(); } else win.setIgnoreMouseEvents(!dragIn, { forward: true });
     lastOpen = {
       open: true, reason: why, handleY, fromHandle: why === 'hover' || why === 'click' || why === 'drag',
       tab: why === 'drag' ? 'shelf' : why === 'clipboard' ? 'clipboard' : null,
@@ -367,7 +461,7 @@ function boot() {
     boost(1600);
     if (S().glass !== 'solid' && (!backdrop.buf || Date.now() - backdrop.at > 400 || backdrop.displayId !== display.id)) captureBackdrop(display);
     if (!win.isVisible()) showSidebarWindow();
-    win.setIgnoreMouseEvents(!dragIn, { forward: true });
+    if (LINUX) win.setIgnoreMouseEvents(false); else win.setIgnoreMouseEvents(!dragIn, { forward: true });
     win.setAlwaysOnTop(true, 'screen-saver');
     if (handle && !handle.isDestroyed()) handle.webContents.send('handle:hide', true);
     setHandleHot(false);
@@ -390,6 +484,7 @@ function boot() {
     typing = false;
     dwellStart = 0;
     rearmBlocked = true;
+    if (LINUX) { ptr.panel = false; rearmBlocked = ptr.handle; clearTimeout(dwellTimer); dwellTimer = null; }
     clearInterval(liveTimer);
     send('panel', { open: false, reason: why, fast });
     boost(900);
@@ -440,6 +535,7 @@ function boot() {
   function tick() {
     if (!win || win.isDestroyed()) return;
     const now = Date.now();
+    if (LINUX) return tickLinux(now);
     const pt = screen.getCursorScreenPoint();
     if (state === 'closed') {
       const blocked = hoverPaused || (S().pauseInFullscreen && fullscreenBusy);
@@ -513,10 +609,54 @@ function boot() {
     }
   }
 
+  // Linux: the windows report the pointer (handle:ptr, ignore-mouse), so only the close-on-leave
+  // timing lives here. Opening is event-driven (see the handle:* IPC handlers).
+  function tickLinux(now) {
+    if (state !== 'open') return;
+    const sticky = pinned || typing || dragOut || dialogOpen || reason === 'hotkey' || reason === 'clipboard' || reason === 'tray';
+    // X11 sends no pointer motion during a drag: the panel pings drag-in while files hover it
+    const dragging = dragIn && now - dragPing < 1500;
+    if (ptr.panel || ptr.handle || dragging) { lastInside = Math.max(lastInside, now); return; }
+    if (sticky) return;
+    if (now - lastInside > Math.max(120, S().closeDelay)) close('leave');
+  }
+
+  function handleDisplay() {
+    return displays.find((x) => x.id === handleDisplayId) || screen.getPrimaryDisplay();
+  }
+
+  function onHandlePointer(p) {
+    ptr.handle = !!(p && p.in);
+    if (ptr.handle && typeof p.y === 'number') ptr.handleY = p.y;
+    if (state !== 'closed') return;
+    const d = handleDisplay();
+    const blocked = hoverPaused;
+    handle.webContents.send('handle:near', { near: ptr.handle && !blocked ? 1 : 0, y: ptr.handleY });
+    if (clickMode()) { setHandleHot(ptr.handle && !blocked); return; }
+    // hover mode: rest on the edge for hoverDelay (re-armed only after the pointer leaves)
+    if (!ptr.handle) { clearTimeout(dwellTimer); dwellTimer = null; rearmBlocked = false; return; }
+    if (blocked || rearmBlocked || dwellTimer) return;
+    dwellTimer = setTimeout(() => {
+      dwellTimer = null;
+      if (state === 'closed' && ptr.handle) open('hover', d, d.workArea.y + ptr.handleY);
+    }, Math.max(0, S().hoverDelay));
+  }
+
   // ─────────────────────────── hotkeys ───────────────────────────
+  let hotkeyGen = 0;
   function registerHotkeys() {
     globalShortcut.unregisterAll();
     hotkeyStatus = {};
+    if (LINUX && linux.isWayland()) {
+      // Wayland: the desktop owns global shortcuts (GNOME custom keybindings that run glide-ctl)
+      const gen = ++hotkeyGen;
+      linux.registerShortcuts(S().hotkeys || {}, ctlScript).then((st) => {
+        if (gen !== hotkeyGen || !st) return;
+        hotkeyStatus = st;
+        send('hotkeys', hotkeyStatus);
+      }).catch((e) => log('shortcuts', e));
+      return;
+    }
     for (const [k, acc] of Object.entries(S().hotkeys || {})) {
       if (!acc) { hotkeyStatus[k] = 'off'; continue; }
       try {
@@ -549,9 +689,12 @@ function boot() {
 
   const media = new Media({ onChange: () => send('media', media.state) });
 
-  const todos = new QuickTodo({ onChange: (st) => send('todo', st), native, log });
+  const todos = LINUX
+    ? new LocalTodo({ dir: USER, onChange: (st) => send('todo', st) })
+    : new QuickTodo({ onChange: (st) => send('todo', st), native, log });
   // open QuickTodo itself (its own hotkey) — Glide only mirrors its lists
   function openQuickTodo() {
+    if (LINUX) return; // the lists live in Glide itself
     const t = (S().tools || []).find((x) => x.id === 'altq' || (x.action && x.action.keys === 'Alt+Q'));
     if (t) return runTool(t.id);
     if (Date.now() - lastToolRun < 800) return;
@@ -577,8 +720,25 @@ function boot() {
         native.releaseModifiers();
         const n = native.sendCombo(a.keys);
         log('tool', t.name, a.keys, 'SendInput →', n, 'fg:', native.processPathOfWindow(native.foregroundWindow()));
+      } else if (LINUX && a.type === 'screenshot') {
+        await delay(260); // let the panel fade out of the shot
+        const file = await linux.portalScreenshot();
+        log('tool', t.name, 'portal screenshot →', file);
+        if (file) {
+          // keep it where Captures looks, if the desktop saved it somewhere else
+          const dir = S().captures.folder;
+          if (dir && !path.resolve(file).startsWith(path.resolve(dir) + path.sep)) {
+            try {
+              fs.mkdirSync(dir, { recursive: true });
+              await fs.promises.copyFile(file, path.join(dir, path.basename(file)), fs.constants.COPYFILE_EXCL);
+            } catch (e) { log('screenshot copy', e.message); }
+          }
+          captures.reload();
+        }
+      } else if (LINUX && a.type === 'command' && a.command) {
+        linux.runCommand(a.command);
       } else if (a.type === 'open' && a.target) {
-        const err = await shell.openPath(a.target);
+        const err = LINUX ? await linux.openTarget(a.target, shell) : await shell.openPath(a.target);
         if (err) log('open tool', err);
       } else if (a.type === 'url' && a.target) {
         await shell.openExternal(/^[a-z]+:/i.test(a.target) ? a.target : 'https://' + a.target);
@@ -588,7 +748,8 @@ function boot() {
 
   async function pasteClip(id) {
     if (!(await clip.write(id))) return;
-    if (!S().clipboard.pasteOnClick) { send('toast', { text: 'Copied', icon: 'check' }); return; }
+    // Linux: Glide copies, you paste
+    if (LINUX || !S().clipboard.pasteOnClick) { send('toast', { text: 'Copied', icon: 'check' }); return; }
     const wasFocused = focused;
     close('paste', { fast: true });
     await delay(wasFocused ? 150 : 70);
@@ -618,7 +779,7 @@ function boot() {
     if (it.kind === 'image') {
       try { await writeImageFile(it.path); return true; } catch (e) { log('copy capture', e); }
     }
-    return native.writeClipboardFiles([it.path], win);
+    return await native.writeClipboardFiles([it.path], win);
   }
 
   // Shelf
@@ -735,6 +896,7 @@ function boot() {
 
   function applyLogin() {
     if (!app.isPackaged) return;
+    if (LINUX) return linux.setAutostart(!!S().launchAtLogin, app); // ~/.config/autostart
     try {
       app.setLoginItemSettings({ openAtLogin: !!S().launchAtLogin, path: process.execPath, args: ['--startup'], name: 'Glide' });
     } catch (e) { log('login item', e); }
@@ -754,7 +916,10 @@ function boot() {
       if (state === 'open') captureBackdrop(d);
     }
     if (changed('openOn')) { setHandleHot(false); dwellStart = 0; }
-    if (changed('showHandle') || changed('pauseInFullscreen') || changed('openOn')) updateHandle();
+    if (changed('showHandle') || changed('pauseInFullscreen') || changed('openOn') || changed('triggerZone')) {
+      if (LINUX) handleDisplayId = null; // re-applies the handle's shape
+      updateHandle();
+    }
     if (changed('hotkeys')) registerHotkeys();
     if (changed('launchAtLogin')) applyLogin();
     if (changed('hideFromCapture')) applyCaptureExclusion();
@@ -775,11 +940,15 @@ function boot() {
       dark: nativeTheme.shouldUseDarkColors, version: app.getVersion(), packaged: app.isPackaged,
       backdropSeq: backdrop.buf ? backdrop.seq : 0,
       hasBattery: native.hasBattery(),
+      platform: process.platform,
+      wayland: LINUX && linux.isWayland(),
+      ctl: ctlScript,
       onboarded: !!data.data.onboarded,
       // the renderer may boot after we already opened (slow disk, early hotkey)
       panel: state === 'open' && lastOpen ? lastOpen : { open: false },
     }));
     ipcMain.on('ignore-mouse', (e, ignore) => {
+      if (LINUX) { ptr.panel = !ignore; if (ptr.panel) lastInside = Math.max(lastInside, Date.now()); return; } // no forwarding on X11: just where the pointer is
       if (!win || state !== 'open' || dragOut) return;
       if (dragIn) return win.setIgnoreMouseEvents(false);
       win.setIgnoreMouseEvents(!!ignore, { forward: true });
@@ -788,15 +957,28 @@ function boot() {
     ipcMain.on('handle:pace', (e, p) => onHandlePace(p));
     ipcMain.on('handle:click', () => {
       if (state !== 'closed' || !clickMode()) return;
+      if (LINUX) { const d = handleDisplay(); open('click', d, d.workArea.y + ptr.handleY); return; }
       const pt = screen.getCursorScreenPoint();
       open('click', screen.getDisplayNearestPoint(pt), pt.y);
     });
-    ipcMain.on('panel:rect', (e, r) => { if (r && r.w > 0 && r.h > 0) panelRect = r; });
+    ipcMain.on('handle:ptr', (e, p) => { if (LINUX) onHandlePointer(p); });
+    ipcMain.on('handle:drag', (e, p) => {
+      // Linux: files dragged onto the pill (or the hover strip) open the Shelf
+      if (!LINUX || state !== 'closed' || !S().dragOpens || hoverPaused) return;
+      const d = handleDisplay();
+      open('drag', d, d.workArea.y + ((p && p.y) ?? ptr.handleY));
+    });
+    ipcMain.on('panel:rect', (e, r) => { if (r && r.w > 0 && r.h > 0) { panelRect = r; applyPanelShape(); } });
     ipcMain.on('panel:pin', (e, v) => { pinned = !!v; });
     ipcMain.on('panel:typing', (e, v) => { typing = !!v; if (v && !focused) focusPanel(); });
     ipcMain.on('panel:focus', () => focusPanel());
     ipcMain.on('panel:tab', (e, t) => { data.data.tab = t; data.save(); });
-    ipcMain.on('drag-in', (e, v) => { if (state === 'open') { dragIn = !!v; win.setIgnoreMouseEvents(!v, { forward: true }); } });
+    ipcMain.on('drag-in', (e, v) => {
+      if (state !== 'open') return;
+      dragIn = !!v;
+      if (LINUX) { dragPing = Date.now(); return; } // the panel takes input whenever it's open
+      win.setIgnoreMouseEvents(!v, { forward: true });
+    });
 
     ipcMain.on('tool:run', (e, id) => runTool(id));
     ipcMain.on('todo:open', () => openQuickTodo());
@@ -841,17 +1023,17 @@ function boot() {
     ipcMain.on('shelf:clear', () => { data.data.shelf = []; data.save(); send('shelf', []); });
     ipcMain.on('shelf:open', (e, id) => { const it = data.data.shelf.find((x) => x.id === id); if (it) { shell.openPath(it.path); close('open', { fast: true }); } });
     ipcMain.on('shelf:reveal', (e, id) => { const it = data.data.shelf.find((x) => x.id === id); if (it) { shell.showItemInFolder(it.path); close('open', { fast: true }); } });
-    ipcMain.on('shelf:copy', (e, ids) => {
+    ipcMain.on('shelf:copy', async (e, ids) => {
       const files = data.data.shelf.filter((x) => ids.includes(x.id)).map((x) => x.path);
-      if (files.length && native.writeClipboardFiles(files, win)) send('toast', { text: files.length > 1 ? `Copied ${files.length} files` : 'Copied', icon: 'check' });
+      if (files.length && (await native.writeClipboardFiles(files, win))) send('toast', { text: files.length > 1 ? `Copied ${files.length} files` : 'Copied', icon: 'check' });
     });
 
     ipcMain.on('text:copy', async (e, text) => { await clipboard.writeText(String(text || '')); send('toast', { text: 'Copied', icon: 'check' }); });
 
     ipcMain.handle('settings:set', (e, patch) => setSettings(patch || {}));
     ipcMain.handle('settings:reset', () => { settings.data = mergeDefaults({}, DEFAULT_SETTINGS); return setSettings({}); });
-    ipcMain.on('hotkeys:suspend', () => globalShortcut.unregisterAll());
-    ipcMain.on('hotkeys:resume', () => registerHotkeys());
+    ipcMain.on('hotkeys:suspend', () => { hotkeysSuspended = true; globalShortcut.unregisterAll(); });
+    ipcMain.on('hotkeys:resume', () => { hotkeysSuspended = false; registerHotkeys(); });
     ipcMain.handle('pick:folder', async () => {
       dialogOpen = true;
       try {
@@ -867,6 +1049,7 @@ function boot() {
       } finally { dialogOpen = false; focusPanel(); }
     });
     ipcMain.on('media:cmd', (e, cmd) => {
+      if (LINUX) return media.command(cmd); // MPRIS
       const k = { toggle: 'MediaPlayPause', next: 'MediaNextTrack', prev: 'MediaPreviousTrack' }[cmd];
       if (k) native.sendCombo(k);
     });
@@ -892,20 +1075,34 @@ function boot() {
     tray.setToolTip('Glide');
     const menu = () => Menu.buildFromTemplate([
       { label: 'Open Glide', click: () => open('tray') },
-      { label: 'Pause hover reveal', type: 'checkbox', checked: hoverPaused, click: (m) => { hoverPaused = m.checked; updateHandle(); } },
+      { label: 'Pause hover reveal', type: 'checkbox', checked: hoverPaused, click: (m) => { hoverPaused = m.checked; updateHandle(); if (LINUX) tray.setContextMenu(menu()); } },
       { type: 'separator' },
       { label: 'Settings…', click: () => { open('tray'); setTimeout(() => send('open-settings'), 120); } },
-      { label: 'Launch at login', type: 'checkbox', checked: !!S().launchAtLogin, enabled: app.isPackaged, click: (m) => setSettings({ launchAtLogin: m.checked }) },
+      { label: 'Launch at login', type: 'checkbox', checked: !!S().launchAtLogin, enabled: app.isPackaged, click: (m) => { setSettings({ launchAtLogin: m.checked }); if (LINUX) tray.setContextMenu(menu()); } },
       { type: 'separator' },
       { label: 'Restart Glide', click: () => { app.relaunch(); app.quit(); } },
       { label: 'Quit Glide', click: () => app.quit() },
     ]);
     tray.on('click', () => toggle('tray'));
-    tray.on('right-click', () => tray.popUpContextMenu(menu()));
+    if (LINUX) tray.setContextMenu(menu()); // StatusNotifierItem: the desktop shows the menu itself
+    else tray.on('right-click', () => tray.popUpContextMenu(menu()));
   }
 
+  // Commands from glide-ctl (Linux keybindings), a second start (`glide --toggle`) or argv.
+  let hotkeysSuspended = false;
+  function command(cmd) {
+    if (!win || win.isDestroyed()) return;
+    if ((cmd === 'toggle' || cmd === 'clipboard') && hotkeysSuspended) return; // recording a shortcut
+    if (cmd === 'toggle') onHotkey('toggle');
+    else if (cmd === 'clipboard') onHotkey('clipboard');
+    else if (cmd === 'open') open('tray');
+    else if (cmd === 'settings') { open('tray'); setTimeout(() => send('open-settings'), 120); }
+    else if (cmd === 'quit') app.quit();
+  }
+  const argvCommand = (argv) => ['toggle', 'clipboard', 'open', 'settings', 'quit'].find((c) => argv.includes('--' + c));
+
   // ─────────────────────────── lifecycle ───────────────────────────
-  app.on('second-instance', () => open('tray'));
+  app.on('second-instance', (e, argv) => command(argvCommand(argv || []) || 'open'));
   app.on('window-all-closed', (e) => e.preventDefault());
   app.on('before-quit', () => {
     settings.flush(); data.flush();
@@ -921,6 +1118,7 @@ function boot() {
     });
     refreshDisplays();
     registerProtocol();
+    if (LINUX) ctlScript = linux.startControl(app, USER, command);
     wireIpc();
     createSidebar();
     createHandle();
@@ -952,7 +1150,9 @@ function boot() {
       else if (state === 'closed' && !win.isVisible()) showSidebarWindow();
     }, 1500);
     log('Glide started', app.getVersion(), process.argv.slice(1).join(' '));
-    if (process.argv.includes('--open') || (!data.data.onboarded && app.isPackaged)) setTimeout(() => open('tray'), 1600);
+    const startCmd = argvCommand(process.argv);
+    if (startCmd && startCmd !== 'quit') setTimeout(() => command(startCmd === 'toggle' ? 'open' : startCmd), 1600);
+    else if (!data.data.onboarded && app.isPackaged) setTimeout(() => open('tray'), 1600);
     if (!app.isPackaged && process.env.GLIDE_DEV === '1') devChannel();
   });
 

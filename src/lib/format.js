@@ -1,3 +1,5 @@
+import { LINUX } from './platform';
+
 export function ago(ts, now = Date.now()) {
   const s = Math.max(0, Math.round((now - ts) / 1000));
   if (s < 45) return 'Just now';
@@ -39,8 +41,9 @@ export function basename(p) { return String(p).split(/[\\/]/).filter(Boolean).po
 
 export function prettyKeys(acc) {
   if (!acc) return [];
+  const sup = LINUX ? 'Super' : 'Win';
   return acc.split('+').map((k) => ({
-    super: 'Win', meta: 'Win', cmd: 'Win', command: 'Win', commandorcontrol: 'Ctrl', control: 'Ctrl', ctrl: 'Ctrl',
+    super: sup, meta: sup, win: sup, cmd: sup, command: sup, commandorcontrol: 'Ctrl', control: 'Ctrl', ctrl: 'Ctrl',
     alt: 'Alt', option: 'Alt', shift: 'Shift', space: 'Space', return: 'Enter', escape: 'Esc',
   }[k.toLowerCase()] || (k.length === 1 ? k.toUpperCase() : k)));
 }

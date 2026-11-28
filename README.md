@@ -6,8 +6,8 @@ file shelf, todo lists and what's playing, in one panel.
 
 **[Watch the demo (media/glide-demo.mp4)](media/glide-demo.mp4)**
 
-Runs on Windows 10 (2004 or later) and Windows 11, x64. Built with Electron, React and a little
-Win32 via [koffi](https://koffi.dev).
+Runs on Windows 10 (2004 or later) and Windows 11, x64, and on Linux (x64; Wayland and X11, see
+[Linux](#linux)). Built with Electron, React and a little Win32/X11 via [koffi](https://koffi.dev).
 
 ## Features
 
@@ -154,6 +154,55 @@ node scripts/build-helper.js   # writes electron/helper/glide-media.exe
 | `npm run icons` | Re-render the icons in `assets/` |
 | `scripts\export-clipboard-images.ps1` | Copy every image in the clipboard history to a folder (`-List`, `-Since`, `-Dest`). Never changes the history |
 
+## Linux
+
+Glide runs on Linux desktops with Wayland or X11 (tested on Ubuntu 26.04, GNOME 50). Under
+Wayland it runs through XWayland: Electron can't place a window at the screen edge, keep it on top
+or make it click-through on Wayland itself. You need Node.js 20.11+ and git; XWayland, `libX11`
+and `libXfixes` come with every mainstream desktop.
+
+```sh
+git clone --recursive https://github.com/Leonxlnx/glide.git
+cd glide
+npm install
+npm run dev                           # build the renderer and start Glide from source
+sh scripts/install-linux.sh           # or: package and install it for your user, then start it
+sh scripts/uninstall-linux.sh         # remove it again (--keep-data keeps your history)
+```
+
+If your npm refuses install scripts (npm 11's `allowScripts`), fetch the Electron binary with
+`node node_modules/electron/install.js` once. `install-linux.sh` puts the app in
+`~/.local/share/glide`, a `glide` launcher in `~/.local/bin` and an entry in your app menu.
+Chromium's setuid sandbox helper has to be owned by root, so Glide starts with `--no-sandbox`
+unless you pass `--sandbox`, which sets the helper up with sudo. Glide only ever loads its own local
+pages.
+
+What's different on Linux:
+
+- **Left edge by default.** Change it under Settings → Screen edge.
+- **Click copies.** Linux doesn't let one app type into another, so a click puts the item back on
+  the clipboard and you paste it yourself.
+- **Clipboard history** follows the clipboard of every app (Wayland compositors share it with
+  XWayland), skips copies marked secret by password managers (`x-kde-passwordManagerHint`), and
+  copies files back as real files for file managers and upload dialogs.
+- **Shortcuts.** On X11 Glide registers them itself. On GNOME under Wayland it adds them as GNOME
+  custom keyboard shortcuts (Settings → Keyboard → Custom Shortcuts) that run
+  `~/.config/Glide/glide-ctl toggle` and `glide-ctl clipboard`. Elsewhere, bind those two commands
+  in your desktop's keyboard settings. `glide --toggle` works too, just slower.
+- **Tools** take a screenshot with your desktop's own screenshot tool (through the XDG portal), run a
+  command, open an app, file or folder, or open a website. Defaults: Screenshot, Files, Terminal
+  and Calculator, whichever exist.
+- **Captures** follows `~/Pictures/Screenshots` plus GNOME's recordings in `~/Videos/Screencasts`.
+  Video thumbnails come from the desktop's thumbnail cache, or ffmpeg if it's installed.
+- **Todo** keeps its own lists in `~/.config/Glide/todos.json` (QuickTodo is a Windows app).
+- **Now playing** reads MPRIS, which Spotify, browsers and most players provide.
+- **Glass** is a tinted sheet over your desktop (Linux doesn't let apps capture the screen
+  silently, so there's no frosted blur), or solid. Hiding from screen capture and pausing in
+  fullscreen apps are Windows-only.
+- Glide notices the pointer only on its own pill and panel (there's no global cursor position on
+  Wayland), so in click mode the pill wakes when you touch it, and hover mode reveals from a 2 px
+  strip along the edge.
+
 ## Configuration
 
 Everything is under Settings (the sliders icon in the panel, or the tray menu): screen edge, width,
@@ -161,12 +210,15 @@ click or hover to open, hover delay and trigger zone, theme, accent, glass mater
 sections show and in what order, the tools row, global shortcuts, clipboard retention, the capture
 source, hiding from screen capture, pausing in full screen and launch at login.
 
-Settings are plain JSON in `%APPDATA%\Glide\settings.json`.
+Settings are plain JSON in `%APPDATA%\Glide\settings.json` (`~/.config/Glide/settings.json` on
+Linux).
 
 ## Privacy
 
-- **Everything stays on your machine.** Glide makes no network requests of its own. Clipboard
-  history, copied images, the shelf and settings live in `%APPDATA%\Glide` and nowhere else.
+- **Everything stays on your machine.** Glide makes no network requests of its own, except on
+  Linux, where it downloads the album art a music player points it at over https (Spotify does
+  this). Clipboard history, copied images, the shelf and settings live in `%APPDATA%\Glide`
+  (`~/.config/Glide` on Linux) and nowhere else.
 - **Clipboard history is bounded.** By default it keeps up to 300 items from the last 3 days; pinned
   items stay until you unpin them. Both limits are adjustable, and history can be switched off.
 - **Private copies are skipped.** Anything a password manager (or any other app) marks as excluded
@@ -181,7 +233,11 @@ Settings are plain JSON in `%APPDATA%\Glide\settings.json`.
 ```
 electron/
   main.js         windows, edge detection, live glass, global shortcuts, tray, IPC
-  native.js       Win32 via koffi: input, focus, clipboard formats, capture exclusion
+  native.js       picks native-win32.js (Win32 via koffi: input, focus, clipboard formats,
+                  capture exclusion) or native-linux.js (X11 clipboard events and formats)
+  platform-linux.js  Linux: XWayland, control pipe, GNOME shortcuts, autostart, tools, thumbnails
+  media-linux.js  now playing over MPRIS (D-Bus)
+  todo-local.js   Todo lists kept by Glide itself (Linux)
   clipboard.js    clipboard history
   captures.js     SharpShot Studio library or folder watcher
   media.js        now playing (compiled helper, or media.ps1 as a fallback)
@@ -194,7 +250,8 @@ src/
   handle/         the edge pill
   styles/         design tokens and glass materials
   lib/            renderer helpers; bridge.js falls back to a mock so the UI also runs in a browser
-scripts/          install, uninstall, package, helper build, icons, clipboard export
+scripts/          install, uninstall (Windows and Linux), start, package, helper build, icons,
+                  clipboard export
 assets/           app and tray icons
 sharpshot/        SharpShot Quick + Studio, the capture tools (git submodule)
 ```

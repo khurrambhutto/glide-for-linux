@@ -8,6 +8,7 @@ const { JsonFile } = require('./store');
 const WM_CLIPBOARDUPDATE = 0x031d;
 const MAX_TEXT = 1_000_000;
 const DAY = 86_400_000;
+const LINUX = process.platform === 'linux';
 
 function uid() { return crypto.randomBytes(8).toString('hex'); }
 
@@ -29,6 +30,8 @@ function classifyText(t) {
   if (/^(rgb|rgba|hsl|hsla|oklch|oklab)\([^)]{3,60}\)$/i.test(s)) return 'color';
   if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(s)) return 'email';
   if (/^([A-Za-z]:\\|\\\\)[^\n]+$/.test(s)) return 'path';
+  if (/^file:\/\/\/[^\s]+$/i.test(s)) return 'path';
+  if (/^(~\/|\/[^/\s])[^\n\0]*$/.test(s) && s.length < 4096 && !/\s{2,}/.test(s)) return 'path'; // POSIX: /home/you/x, ~/x
   const lines = s.split('\n');
   if (lines.length > 1) {
     const codey = lines.filter((l) => /[{};=<>()]|^\s{2,}\S|^\s*(const|let|var|function|def|class|import|return|if|for|public|private|#include)\b/.test(l)).length;
@@ -59,14 +62,24 @@ class ClipboardHistory {
   start(win) {
     this.win = win;
     let ok = false;
-    try {
-      win.hookWindowMessage(WM_CLIPBOARDUPDATE, () => this.schedule());
+    if (LINUX) {
+      // XFixes selection events, drained by the poll below (no round trip to the clipboard's
+      // owner, so it can run often). Without them, compare what's on the clipboard instead.
       ok = this.native.listenClipboard(win);
-    } catch (e) { console.error('[clip] listener failed', e.message); }
-    // Safety net: cheap sequence-number poll catches anything the listener misses.
-    this.poll = setInterval(() => {
-      if (this.native.clipboardSequence() !== this.lastSeq) this.schedule();
-    }, ok ? 2500 : 700);
+      this.fallback = !ok;
+      this.poll = setInterval(() => {
+        if (this.fallback || this.native.clipboardSequence() !== this.lastSeq) this.schedule();
+      }, ok ? 250 : 1200);
+    } else {
+      try {
+        win.hookWindowMessage(WM_CLIPBOARDUPDATE, () => this.schedule());
+        ok = this.native.listenClipboard(win);
+      } catch (e) { console.error('[clip] listener failed', e.message); }
+      // Safety net: cheap sequence-number poll catches anything the listener misses.
+      this.poll = setInterval(() => {
+        if (this.native.clipboardSequence() !== this.lastSeq) this.schedule();
+      }, ok ? 2500 : 700);
+    }
     this.prune();
     this.pruneTimer = setInterval(() => this.prune(), 3_600_000);
     this.schedule();
@@ -92,8 +105,22 @@ class ClipboardHistory {
 
   async capture() {
     const seq = this.native.clipboardSequence();
-    if (seq === this.lastSeq) return;
-    this.lastSeq = seq;
+    // Linux: the clipboard's targets and text are read once and shared by every check below.
+    let entries = null;
+    if (LINUX) {
+      try { entries = await clipboard.read(); } catch { return; }
+    }
+    if (this.fallback) {
+      // no change events: compare a fingerprint of what's on offer
+      const types = entries.flatMap((e) => e.types).sort().join('|');
+      const text = types.includes('text/plain') ? await clipboard.readText().catch(() => '') : '';
+      const fp = types + '\n' + crypto.createHash('sha1').update(text).digest('hex');
+      if (fp === this.lastFp) return;
+      this.lastFp = fp;
+    } else {
+      if (seq === this.lastSeq) return;
+      this.lastSeq = seq;
+    }
     const s = this.getSettings().clipboard;
     if (!s.enabled || this.paused) return;
 
@@ -102,20 +129,21 @@ class ClipboardHistory {
       this.selfWrite = null;
       return;
     }
-    if (s.skipSensitive && this.native.clipboardIsSensitive()) return;
+    if (s.skipSensitive && (await this.native.clipboardIsSensitive(entries))) return;
 
     // At launch we can't know who copied what's already there.
     const source = seq === this.firstSeq ? null : this.sourceApp();
     const item = { id: uid(), at: Date.now(), source, pinned: false };
 
-    const files = this.native.hasFileDrop() ? this.native.readClipboardFiles() : [];
+    const files = (await this.native.hasFileDrop(entries)) ? await this.native.readClipboardFiles(entries) : [];
     if (files.length) {
       item.type = 'files';
       item.files = files;
       item.sig = 'f:' + files.join('|');
     } else {
-      let entries = [];
-      try { entries = await clipboard.read(); } catch { return; }
+      if (!entries) {
+        try { entries = await clipboard.read(); } catch { return; }
+      }
       const types = new Set(entries.flatMap((e) => e.types));
       const text = types.has('text/plain') ? await clipboard.readText().catch(() => '') : '';
       if (text && text.trim()) {
@@ -237,8 +265,8 @@ class ClipboardHistory {
     this.selfWrite = { id, until: Date.now() + 1500 };
     try {
       if (it.type === 'files') {
-        const ok = this.native.writeClipboardFiles(it.files.filter((f) => fs.existsSync(f)), this.win);
-        if (!ok) await clipboard.writeText(it.files.join('\r\n'));
+        const ok = await this.native.writeClipboardFiles(it.files.filter((f) => fs.existsSync(f)), this.win);
+        if (!ok) await clipboard.writeText(it.files.join(LINUX ? '\n' : '\r\n'));
       } else if (it.type === 'image') {
         await writeImageFile(it.file);
       } else {

@@ -74,6 +74,7 @@ const DEFAULT_SETTINGS = {
     source: 'sharpshot', // sharpshot | folder
     folder: '',
     sharpshotExe: '', // optional: path to SharpShot Studio.exe (Settings → Captures)
+    screencasts: true, // Linux: also follow Videos/Screencasts (GNOME's recordings)
   },
 };
 

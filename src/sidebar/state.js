@@ -75,6 +75,7 @@ export async function boot() {
     dark: init.dark,
     tab: enabledTabs.includes(init.tab) ? init.tab : enabledTabs[0] || 'clipboard',
     version: init.version,
+    ctl: init.ctl || null,
     hasBattery: !!init.hasBattery,
     onboarded: init.onboarded !== false,
     packaged: init.packaged,
